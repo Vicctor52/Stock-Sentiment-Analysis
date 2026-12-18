@@ -68,6 +68,15 @@ def _read_checkpoint(path: Path) -> pd.Timestamp | None:
     return _session_date(state["last_processed_session"])
 
 
+def _first_stored_price_date(processed_dir: Path) -> str | None:
+    """Return the earliest session in the stored prices, if there are any."""
+    path = processed_dir / "prices.parquet"
+    if not path.exists():
+        return None
+    first = pd.read_parquet(path, columns=["session_date"])["session_date"].min()
+    return None if pd.isna(first) else pd.Timestamp(first).date().isoformat()
+
+
 def _write_checkpoint(path: Path, session: pd.Timestamp) -> None:
     """Atomically persist the last successfully processed session."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +130,11 @@ def run_daily_pipeline(now: pd.Timestamp | None = None) -> None:
     else:
         news_from = calendar.session_close(last_processed).isoformat()
         news_to = calendar.session_close(target_session).isoformat()
-        price_start = (last_processed + pd.Timedelta(days=1)).date().isoformat()
+        # Adjusted closes change whenever a dividend or split is paid, so the stored history is
+        # downloaded again from its first session. New prices alone would mix adjustment bases.
+        price_start = _first_stored_price_date(processed_dir) or (
+            (last_processed + pd.Timedelta(days=1)).date().isoformat()
+        )
         price_end = (target_session + pd.Timedelta(days=1)).date().isoformat()
         logger.info(
             "Processing NYSE sessions after %s through %s; collecting news from %s up to "
