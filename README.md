@@ -64,6 +64,8 @@ flowchart LR
 - **News:** [Currents API](https://currentsapi.services/), free plan. The tables in
   this repository keep each article's title, link, source and sentiment score, but
   **not the article text**: the text is read for scoring and then discarded.
+- **News history:** [Finnhub](https://finnhub.io/), free plan, for the months before the daily
+  collection started. As with Currents, only title, link, source and score are kept here.
 - **Prices:** Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance),
   for research and personal use.
 - **Model:** [ProsusAI/finbert](https://huggingface.co/ProsusAI/finbert).
@@ -122,6 +124,18 @@ To run your own copy: bootstrap locally with `uv run python -m finsent daily`, c
 `data/processed` with `git add -f`, add `CURRENTS_API_KEY` under **Settings → Secrets
 and variables → Actions**, and set **Workflow permissions** to read and write. The
 workflow refuses to run without the bootstrap files.
+
+## Adding history
+
+The [backfill workflow](.github/workflows/backfill.yml) adds past months of news from
+Finnhub, scores them and reruns the analysis. It is started by hand from the Actions tab
+(first with `months` set to 1 to check the result), needs a `FINNHUB_API_KEY` repository
+secret, and runs the same steps as `uv run python -m finsent backfill --months 6`.
+Each month is scored as soon as it is stored, newest first, so an interrupted run keeps
+what it finished and starting it again skips articles that are already scored.
+
+The lead-lag tab of the dashboard repeats the joint result using only the articles of each
+news provider, to show whether the result depends on where the news came from.
 
 ## News providers
 

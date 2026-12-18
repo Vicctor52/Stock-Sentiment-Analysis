@@ -80,6 +80,9 @@ def build_correlation_heatmap(
     p-value is below ``alpha``.
     """
     data = lead_lag[lead_lag["method"] == method]
+    if "source" in data.columns:
+        # Rows computed from the articles of one provider are shown separately.
+        data = data[data["source"] == "news"]
     values = data.pivot_table(index="ticker", columns="lag", values="r", aggfunc="first")
     adjusted = data.pivot_table(index="ticker", columns="lag", values="adjusted_p", aggfunc="first")
     observations = data.pivot_table(index="ticker", columns="lag", values="n_obs", aggfunc="first")

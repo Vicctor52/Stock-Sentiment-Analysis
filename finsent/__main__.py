@@ -2,6 +2,7 @@ import typer
 from dotenv import load_dotenv
 
 from finsent.pipeline.analyze import run_analysis
+from finsent.pipeline.backfill import MAX_BACKFILL_MONTHS, run_backfill
 from finsent.pipeline.daily import run_daily_pipeline
 from finsent.pipeline.ingest import run_ingestion
 from finsent.pipeline.score import run_scoring
@@ -33,6 +34,14 @@ def analyze() -> None:
 def daily() -> None:
     """Run the incremental pipeline through the latest completed market session."""
     run_daily_pipeline()
+
+
+@app.command()
+def backfill(
+    months: int = typer.Option(6, min=1, max=MAX_BACKFILL_MONTHS, help="Months of history to add."),
+) -> None:
+    """Add past news from Finnhub, then score and analyze all the data."""
+    run_backfill(months)
 
 
 if __name__ == "__main__":
