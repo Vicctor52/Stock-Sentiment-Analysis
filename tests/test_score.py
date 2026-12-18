@@ -53,6 +53,7 @@ def _settings(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         storage=SimpleNamespace(processed_dir=tmp_path),
         market_calendar="NYSE",
+        ingestion=SimpleNamespace(news_keyword_whitelist={}),
         model=SimpleNamespace(
             name="ProsusAI/finbert",
             revision="main",
@@ -181,6 +182,29 @@ def test_run_scoring_scores_only_new_articles(monkeypatch, tmp_path):
     sentiment = ParquetStore(root=tmp_path).read("news_sentiment")
     assert len(sentiment) == 4
     assert "a5" in set(sentiment["doc_id"])
+
+
+def test_run_scoring_skips_articles_that_do_not_name_the_company(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    settings.ingestion.news_keyword_whitelist = {"NVDA": ["Nvidia"]}
+    store = ParquetStore(root=tmp_path)
+    news = _news_frame()
+    news.loc[news["article_id"] == "a1", "title"] = "Chip stocks beat the market"
+    news.loc[news["article_id"] == "a1", "description"] = "Strong demand"
+    store.write("news", news, overwrite=True)
+    monkeypatch.setattr(score, "load_settings", lambda: settings)
+    monkeypatch.setattr(score, "FinBertScorer", _FakeFinBert)
+
+    score.run_scoring()
+
+    sentiment = ParquetStore(root=tmp_path).read("news_sentiment")
+    assert set(sentiment["doc_id"]) == {"a2", "a3", "a4"}
+
+    # A rescore drops rows that were scored before the article was found irrelevant.
+    settings.ingestion.news_keyword_whitelist = {"NVDA": ["Nvidia"], "AAPL": ["Zzz"]}
+    score.run_scoring()
+    sentiment = ParquetStore(root=tmp_path).read("news_sentiment")
+    assert "a3" not in set(sentiment["doc_id"])
 
 
 def test_run_scoring_requires_news_file(monkeypatch, tmp_path):

@@ -14,9 +14,24 @@ ingestion:
   news_page_size: 20
   news_chunk_days: 7
   news_max_pages: 3
+  # Names that identify each company. They build the search query and are
+  # matched as whole, case-sensitive words to keep only relevant articles.
   news_keyword_whitelist:
-    META: ["Meta Platforms", "Meta stock", "Meta earnings", "Facebook"]
-    COST: ["Costco", "Costco Wholesale", "COST stock"]
+    NVDA: ["Nvidia", "NVIDIA", "NVDA"]
+    TSLA: ["Tesla", "TSLA"]
+    AAPL: ["Apple", "AAPL"]
+    MSFT: ["Microsoft", "MSFT"]
+    AMZN: ["Amazon", "AMZN"]
+    GOOGL: ["Google", "Alphabet", "GOOGL"]
+    META: ["Meta", "Instagram", "WhatsApp"]
+    JPM: ["JPMorgan", "JP Morgan", "J.P. Morgan", "JPM"]
+    AVGO: ["Broadcom", "AVGO"]
+    ORCL: ["Oracle", "ORCL"]
+    WMT: ["Walmart", "WMT"]
+    COST: ["Costco"]
+    AMD: ["AMD", "Advanced Micro Devices"]
+    NFLX: ["Netflix", "NFLX"]
+    DIS: ["Disney"]
   news_keyword_exclude:
     META: ["metadata", "vuldb"]
   gnews_max_articles: 10

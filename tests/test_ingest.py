@@ -133,7 +133,7 @@ def test_run_ingestion_builds_whitelist_and_exclude_queries(
     news_calls = []
     settings = _settings()
     settings.ingestion.news_keyword_whitelist = {
-        "META": ["Meta Platforms", "Meta stock", "Meta earnings", "Facebook"],
+        "META": ["Meta Platforms", "Meta stock", "Meta earnings", "Facebook", "FACEBOOK"],
     }
     settings.ingestion.news_keyword_exclude = {
         "META": ["metadata"],

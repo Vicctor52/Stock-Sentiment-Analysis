@@ -298,6 +298,59 @@ def test_fetch_news_respects_max_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(result) == 4
 
 
+def _full_window_handler(kwargs, calls):
+    """Return a full page whenever the requested window is longer than six hours."""
+    start = pd.Timestamp(kwargs["start_date"])
+    end = pd.Timestamp(kwargs["end_date"])
+    count = 2 if end - start > pd.Timedelta(hours=6) else 1
+    page = int(kwargs["page_number"])
+    articles = [
+        _article(url=f"https://example.com/{start.isoformat()}-{end.isoformat()}-{page}-{index}")
+        for index in range(count)
+    ]
+    return {"status": "ok", "news": articles, "page": page}
+
+
+def test_fetch_news_splits_a_full_window_in_halves(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CURRENTS_API_KEY", "test-key")
+    calls = _install_fake_client(monkeypatch, _full_window_handler)
+
+    result = news.fetch_news(
+        ["NVDA"],
+        page_size=2,
+        max_pages=1,
+        from_date="2024-01-02T00:00:00+00:00",
+        to_date="2024-01-03T00:00:00+00:00",
+    )
+
+    hours = [
+        (pd.Timestamp(call["end_date"]) - pd.Timestamp(call["start_date"])).total_seconds() / 3600
+        for call in calls
+    ]
+    # The day is full, so each 12-hour half is fetched; those are full too, so each quarter is,
+    # and the six-hour quarters hold fewer articles than a page and stop the splitting.
+    assert hours == [24, 12, 6, 6, 12, 6, 6]
+    assert len(result) == 2 + 2 * 2 + 4 * 1
+
+
+def test_fetch_news_does_not_split_when_the_request_budget_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CURRENTS_API_KEY", "test-key")
+    calls = _install_fake_client(monkeypatch, _full_window_handler)
+    monkeypatch.setattr(currents, "_SPLIT_REQUEST_LIMIT", 2)
+
+    news.fetch_news(
+        ["NVDA"],
+        page_size=2,
+        max_pages=1,
+        from_date="2024-01-02T00:00:00+00:00",
+        to_date="2024-01-03T00:00:00+00:00",
+    )
+
+    assert len(calls) == 1
+
+
 def test_fetch_news_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CURRENTS_API_KEY", raising=False)
 
