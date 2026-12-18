@@ -61,3 +61,43 @@ def load_dashboard_data(processed_dir: Path) -> DashboardData:
         granger=tables["granger"],
         missing_tables=tuple(missing_tables),
     )
+
+
+_HEADLINE_COLUMNS = ["published_utc", "source_name", "title", "url", "label", "score"]
+
+
+def load_recent_headlines(processed_dir: Path, ticker: str, limit: int = 10) -> pd.DataFrame:
+    """Load the latest scored articles for one ticker, with title, link and sentiment.
+
+    Only articles that were scored, meaning those that name their company, appear.
+
+    Args:
+        processed_dir: Directory holding the processed tables.
+        ticker: Ticker whose articles to load.
+        limit: Maximum number of articles returned.
+
+    Returns:
+        Articles from newest to oldest, or an empty frame when a table is missing.
+    """
+    try:
+        scored = pd.read_parquet(
+            processed_dir / "news_sentiment.parquet",
+            columns=["doc_id", "ticker", "published_utc", "label", "score"],
+            filters=[("ticker", "==", ticker)],
+        )
+        articles = pd.read_parquet(
+            processed_dir / "news.parquet",
+            columns=["article_id", "ticker", "source_name", "title", "url"],
+            filters=[("ticker", "==", ticker)],
+        )
+    except FileNotFoundError:
+        return pd.DataFrame(columns=_HEADLINE_COLUMNS)
+
+    merged = scored.merge(
+        articles,
+        left_on=["doc_id", "ticker"],
+        right_on=["article_id", "ticker"],
+        how="inner",
+    )
+    merged = merged.sort_values("published_utc", ascending=False).head(limit)
+    return merged.reindex(columns=_HEADLINE_COLUMNS).reset_index(drop=True)
