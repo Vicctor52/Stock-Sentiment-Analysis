@@ -200,11 +200,44 @@ def test_run_scoring_skips_articles_that_do_not_name_the_company(monkeypatch, tm
     sentiment = ParquetStore(root=tmp_path).read("news_sentiment")
     assert set(sentiment["doc_id"]) == {"a2", "a3", "a4"}
 
-    # A rescore drops rows that were scored before the article was found irrelevant.
+
+def test_run_scoring_publishes_news_without_article_text(monkeypatch, tmp_path):
+    store = ParquetStore(root=tmp_path)
+    news = _news_frame()
+    news["url"] = [f"https://example.com/{i}" for i in news["article_id"]]
+    store.write("news", news, overwrite=True)
+    settings = _settings(tmp_path)
     settings.ingestion.news_keyword_whitelist = {"NVDA": ["Nvidia"], "AAPL": ["Zzz"]}
+    monkeypatch.setattr(score, "load_settings", lambda: settings)
+    monkeypatch.setattr(score, "FinBertScorer", _FakeFinBert)
+
     score.run_scoring()
-    sentiment = ParquetStore(root=tmp_path).read("news_sentiment")
-    assert "a3" not in set(sentiment["doc_id"])
+
+    published = ParquetStore(root=tmp_path).read("news")
+    # a3 does not name Apple and was never scored, so it is not published at all.
+    assert set(published["article_id"]) == {"a1", "a4"}
+    assert published["description"].isna().all()
+    assert published["content"].isna().all()
+    assert published["title"].notna().all()
+    assert published["url"].notna().all()
+
+
+def test_run_scoring_keeps_scored_articles_after_their_text_is_gone(monkeypatch, tmp_path):
+    store = ParquetStore(root=tmp_path)
+    store.write("news", _news_frame(), overwrite=True)
+    settings = _settings(tmp_path)
+    settings.ingestion.news_keyword_whitelist = {"NVDA": ["Nvidia"], "MSFT": ["Microsoft"]}
+    monkeypatch.setattr(score, "load_settings", lambda: settings)
+    monkeypatch.setattr(score, "FinBertScorer", _FakeFinBert)
+
+    score.run_scoring()
+    # a1 and a4 name their company only in the title, but a3 (Apple) says it in text now gone.
+    first = set(ParquetStore(root=tmp_path).read("news_sentiment")["doc_id"])
+    score.run_scoring()
+    second = set(ParquetStore(root=tmp_path).read("news_sentiment")["doc_id"])
+
+    assert second == first
+    assert {"a1", "a3", "a4"} == second
 
 
 def test_run_scoring_requires_news_file(monkeypatch, tmp_path):
