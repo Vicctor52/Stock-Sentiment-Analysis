@@ -72,7 +72,11 @@ def run_ingestion(
 
         keywords: dict[str, str] = {}
         for ticker in tickers:
-            phrases = whitelist.get(ticker, [])
+            # The search ignores case, so aliases that differ only in case are one phrase.
+            unique: dict[str, str] = {}
+            for phrase in whitelist.get(ticker, []):
+                unique.setdefault(phrase.casefold(), phrase)
+            phrases = list(unique.values())
             if phrases:
                 query = " OR ".join(f'"{p}"' for p in phrases)
             else:

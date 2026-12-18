@@ -24,6 +24,9 @@ logger = get_logger(__name__)
 _CURRENTS_SEARCH_URL = "https://api.currentsapi.services/v1/search"
 _MIN_REQUEST_INTERVAL = 1.1
 _MAX_BURST_RETRIES = 3
+_MAX_WINDOW_SPLITS = 2
+# Splitting stops here so a run stays well below the free plan's 250 requests per day.
+_SPLIT_REQUEST_LIMIT = 150
 
 
 class CurrentsRateLimitError(NewsRateLimitError):
@@ -170,6 +173,71 @@ def _normalize_article(
     }
 
 
+def _fetch_window(
+    client: CurrentsNewsClient,
+    ticker: str,
+    start: pd.Timestamp | None,
+    end: pd.Timestamp | None,
+    page_size: int,
+    max_pages: int,
+    ingested_at: pd.Timestamp,
+    keywords: str | None,
+    budget: dict[str, int],
+    splits_left: int,
+) -> list[dict[str, object]]:
+    """Fetch one date window; if every page is full, also fetch each half of it.
+
+    A full last page means the window holds more articles than the pages cover,
+    so the most recent or oldest ones would be silently missing. Splitting is
+    limited in depth and by the run's request budget.
+    """
+    rows: list[dict[str, object]] = []
+    for page in range(1, max_pages + 1):
+        payload = client.search(
+            keywords=keywords if keywords else ticker,
+            start_date=format_timestamp(start),
+            end_date=format_timestamp(end),
+            page_number=page,
+            page_size=page_size,
+        )
+        budget["requests"] += 1
+        articles = payload.get("news") or []
+        if not isinstance(articles, list):
+            raise CurrentsAPIError("Currents API returned a non-list 'news' field.")
+
+        for article in articles:
+            if isinstance(article, dict):
+                normalized = _normalize_article(article, ticker, ingested_at)
+                if normalized is not None:
+                    rows.append(normalized)
+
+        if len(articles) < page_size:
+            break
+        if payload.get("page_has_results") is False:
+            break
+    else:
+        has_budget = budget["requests"] + 2 * max_pages <= _SPLIT_REQUEST_LIMIT
+        if start is not None and end is not None and splits_left > 0 and has_budget:
+            logger.info("%s: window %s to %s is full; fetching each half.", ticker, start, end)
+            middle = start + (end - start) / 2
+            for half_start, half_end in ((start, middle), (middle, end)):
+                rows.extend(
+                    _fetch_window(
+                        client,
+                        ticker,
+                        half_start,
+                        half_end,
+                        page_size,
+                        max_pages,
+                        ingested_at,
+                        keywords,
+                        budget,
+                        splits_left - 1,
+                    )
+                )
+    return rows
+
+
 def _fetch_ticker(
     client: CurrentsNewsClient,
     ticker: str,
@@ -178,36 +246,26 @@ def _fetch_ticker(
     max_pages: int,
     ingested_at: pd.Timestamp,
     keywords: str | None = None,
+    budget: dict[str, int] | None = None,
 ) -> list[dict[str, object]]:
     """Fetch and normalize articles for one ticker across date windows."""
+    request_budget = budget if budget is not None else {"requests": 0}
     rows: list[dict[str, object]] = []
     for window_start, window_end in windows:
-        start_date = format_timestamp(window_start)
-        end_date = format_timestamp(window_end)
-
-        for page in range(1, max_pages + 1):
-            payload = client.search(
-                keywords=keywords if keywords else ticker,
-                start_date=start_date,
-                end_date=end_date,
-                page_number=page,
-                page_size=page_size,
+        rows.extend(
+            _fetch_window(
+                client,
+                ticker,
+                window_start,
+                window_end,
+                page_size,
+                max_pages,
+                ingested_at,
+                keywords,
+                request_budget,
+                _MAX_WINDOW_SPLITS,
             )
-            articles = payload.get("news") or []
-            if not isinstance(articles, list):
-                raise CurrentsAPIError("Currents API returned a non-list 'news' field.")
-
-            for article in articles:
-                if isinstance(article, dict):
-                    normalized = _normalize_article(article, ticker, ingested_at)
-                    if normalized is not None:
-                        rows.append(normalized)
-
-            if len(articles) < page_size:
-                break
-            if payload.get("page_has_results") is False:
-                break
-
+        )
     return rows
 
 
@@ -244,6 +302,7 @@ def fetch_currents(
 
     client = CurrentsNewsClient(api_key)
     ingested_at = pd.Timestamp.now(tz="UTC")
+    budget = {"requests": 0}
 
     def _ticker_fetch(ticker: str) -> list[dict[str, object]]:
         return _fetch_ticker(
@@ -254,6 +313,7 @@ def fetch_currents(
             max_pages,
             ingested_at,
             keywords=keywords.get(ticker) if keywords else None,
+            budget=budget,
         )
 
     return collect_news(

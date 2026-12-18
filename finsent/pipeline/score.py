@@ -8,6 +8,7 @@ from finsent.logging import get_logger
 from finsent.nlp.aggregate import aggregate_daily
 from finsent.nlp.cleaning import clean_text, text_hash
 from finsent.nlp.finbert import FinBertScorer
+from finsent.nlp.relevance import relevance_mask
 from finsent.storage.parquet_store import ParquetStore
 from finsent.storage.schemas import SENTIMENT_COLUMNS
 
@@ -58,8 +59,16 @@ def run_scoring() -> None:
     if missing:
         raise KeyError(f"Missing columns in news table: {sorted(missing)}")
 
+    relevant = relevance_mask(news, settings.ingestion.news_keyword_whitelist)
+    if not relevant.all():
+        logger.info(
+            "Skipping %d of %d articles that do not name their company.",
+            int((~relevant).sum()),
+            len(news),
+        )
+    news = news.loc[relevant].copy()
+
     available_articles = set(zip(news["article_id"], news["ticker"], strict=False))
-    news = news.copy()
     news["text"] = news.apply(_combine_text, axis=1)
     news = news[news["text"].str.len() > 0].copy()
     news["text_hash"] = news["text"].map(text_hash)
