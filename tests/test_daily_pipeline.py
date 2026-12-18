@@ -77,6 +77,28 @@ def test_daily_pipeline_catches_up_after_weekend_without_news_overlap(monkeypatc
     )
 
 
+def test_daily_pipeline_downloads_stored_price_history_again(monkeypatch, tmp_path):
+    (tmp_path / "pipeline_state.json").write_text(
+        '{"last_processed_session": "2024-01-09"}',
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        {
+            "ticker": ["NVDA", "NVDA"],
+            "session_date": pd.to_datetime(["2023-12-14", "2024-01-09"]),
+        }
+    ).to_parquet(tmp_path / "prices.parquet")
+    calls: list[object] = []
+    _patch_pipeline(monkeypatch, _settings(tmp_path), calls)
+
+    daily.run_daily_pipeline(pd.Timestamp("2024-01-10T22:00:00Z"))
+
+    assert calls[0]["price_start"] == "2023-12-14"
+    assert calls[0]["price_end"] == "2024-01-11"
+    # News still starts at the last processed close; only prices are downloaded again.
+    assert calls[0]["news_from"] == "2024-01-09T21:00:00+00:00"
+
+
 def test_daily_pipeline_processes_next_session_without_news_overlap(monkeypatch, tmp_path):
     (tmp_path / "pipeline_state.json").write_text(
         '{"last_processed_session": "2024-01-09"}',

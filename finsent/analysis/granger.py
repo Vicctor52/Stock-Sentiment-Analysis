@@ -1,11 +1,44 @@
+import numpy as np
 import pandas as pd
-from statsmodels.tsa.stattools import grangercausalitytests
+from statsmodels.regression.linear_model import OLS
+from statsmodels.tools import add_constant
 
 from finsent.analysis.stats import adjust_pvalues
 from finsent.logging import get_logger
 from finsent.storage.schemas import GRANGER_COLUMNS
 
 logger = get_logger(__name__)
+
+
+def _sentiment_f_test(group: pd.DataFrame, lag: int) -> tuple[float, float, int] | None:
+    """Test whether lagged sentiment adds to a regression of returns on lagged returns.
+
+    The lags are shifts over the rows of ``group``, which must hold one row per
+    trading session. Sessions with a missing value drop out of the regression
+    instead of shifting the lags that follow them.
+
+    Returns:
+        The F statistic, its p-value and the observations used, or ``None`` when
+        there are too few observations or the fit is degenerate.
+    """
+    returns = group["log_return"]
+    sentiment = group["sentiment_index"]
+    columns = {"y": returns}
+    for step in range(1, lag + 1):
+        columns[f"y{step}"] = returns.shift(step)
+        columns[f"x{step}"] = sentiment.shift(step)
+    sample = pd.DataFrame(columns).dropna()
+    if len(sample) <= 3 * lag + 1:
+        return None
+
+    own_lags = [f"y{step}" for step in range(1, lag + 1)]
+    all_lags = own_lags + [f"x{step}" for step in range(1, lag + 1)]
+    restricted = OLS(sample["y"], add_constant(sample[own_lags])).fit()
+    full = OLS(sample["y"], add_constant(sample[all_lags])).fit()
+    statistic, p_value, _ = full.compare_f_test(restricted)
+    if not (np.isfinite(statistic) and np.isfinite(p_value)):
+        return None
+    return float(statistic), float(p_value), len(sample)
 
 
 def granger_causality(
@@ -18,9 +51,11 @@ def granger_causality(
 
     Args:
         features: Aligned frame with ticker, session date, sentiment, and return
-            columns.
+            columns, holding one row per trading session and ticker. Sessions
+            without news carry a missing sentiment value.
         maxlag: Maximum lag order to test.
-        min_observations: Minimum observations required per ticker.
+        min_observations: Minimum sessions with both a return and a sentiment
+            value required per ticker.
         fdr_alpha: False discovery rate level for p-value adjustment.
 
     Returns:
@@ -44,27 +79,35 @@ def granger_causality(
 
     rows: list[dict[str, object]] = []
     for (ticker, source), group in frame.groupby(["ticker", "source"], sort=False):
-        data = group[["log_return", "sentiment_index"]].dropna()
-        if len(data) < min_observations:
+        observations = len(group[["log_return", "sentiment_index"]].dropna())
+        if observations < min_observations:
             continue
-        if len(data) <= 3 * maxlag + 1:
+        if observations <= 3 * maxlag + 1:
             logger.warning(
                 "Skipping Granger test for %s/%s: %d observations are insufficient for maxlag=%d.",
                 ticker,
                 source,
-                len(data),
+                observations,
                 maxlag,
             )
             continue
 
-        try:
-            tests = grangercausalitytests(data.to_numpy(), maxlag=maxlag)
-        except Exception as exc:
-            logger.warning("Skipping Granger test for %s/%s: %s", ticker, source, exc)
-            continue
-
         for lag in range(1, maxlag + 1):
-            statistic, p_value, _, _ = tests[lag][0]["ssr_ftest"]
+            try:
+                test = _sentiment_f_test(group, lag)
+            except Exception as exc:
+                logger.warning("Skipping Granger test for %s/%s: %s", ticker, source, exc)
+                continue
+            if test is None:
+                logger.warning(
+                    "Skipping Granger test for %s/%s at lag %d: too few observations.",
+                    ticker,
+                    source,
+                    lag,
+                )
+                continue
+
+            statistic, p_value, n_obs = test
             rows.append(
                 {
                     "ticker": ticker,
@@ -72,10 +115,10 @@ def granger_causality(
                     "maxlag": maxlag,
                     "lag": lag,
                     "test": "ssr_ftest",
-                    "statistic": float(statistic),
-                    "p_value": float(p_value),
+                    "statistic": statistic,
+                    "p_value": p_value,
                     "adjusted_p": float("nan"),
-                    "n_obs": len(data),
+                    "n_obs": n_obs,
                 }
             )
 

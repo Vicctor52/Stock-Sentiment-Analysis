@@ -1,7 +1,9 @@
 from pathlib import Path
 
+import pandas as pd
+
 from finsent.analysis.granger import granger_causality
-from finsent.analysis.lead_lag import lead_lag_correlation
+from finsent.analysis.lead_lag import cross_sectional_correlation, lead_lag_correlation
 from finsent.analysis.returns import compute_log_returns
 from finsent.config import load_settings
 from finsent.logging import get_logger
@@ -31,12 +33,15 @@ def run_analysis() -> None:
     returns = compute_log_returns(prices)
     store.write("returns", returns, overwrite=True)
 
-    features = sentiment.merge(
-        returns,
+    # Start from the returns so every trading session has a row, with or without news.
+    # The lag analyses shift rows, which is only a shift in sessions if none are missing.
+    features = returns.merge(
+        sentiment,
         on=["ticker", "session_date"],
-        how="inner",
-        validate="many_to_one",
+        how="left",
+        validate="one_to_many",
     )
+    features["source"] = features["source"].fillna("news")
     features = features.sort_values(["ticker", "source", "session_date"]).reset_index(drop=True)
 
     lead_lag = lead_lag_correlation(
@@ -45,6 +50,14 @@ def run_analysis() -> None:
         min_observations=settings.analysis.min_observations,
         fdr_alpha=settings.analysis.fdr_alpha,
     )
+    pooled = cross_sectional_correlation(
+        features,
+        lags=tuple(settings.analysis.lags),
+        min_sessions=settings.analysis.min_observations,
+        fdr_alpha=settings.analysis.fdr_alpha,
+    )
+    if not pooled.empty:
+        lead_lag = pd.concat([lead_lag, pooled], ignore_index=True)
     store.write("lead_lag", lead_lag, overwrite=True)
 
     granger = granger_causality(
