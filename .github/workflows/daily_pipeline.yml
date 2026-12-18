@@ -16,7 +16,7 @@ jobs:
   pipeline:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Require local bootstrap data
         run: |
           missing=0
@@ -36,14 +36,15 @@ jobs:
                  "commit data/processed, and push before using this workflow." >&2
             exit 1
           fi
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/huggingface
           key: hf-${{ hashFiles('requirements-pipeline.txt') }}
+      - run: uv venv
       - run: uv pip install -r requirements-pipeline.txt
       - name: Require news API credentials
         run: |

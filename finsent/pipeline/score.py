@@ -58,8 +58,27 @@ def run_scoring() -> None:
     missing = required - set(news.columns)
     if missing:
         raise KeyError(f"Missing columns in news table: {sorted(missing)}")
+    all_news = news.copy()
 
-    relevant = relevance_mask(news, settings.ingestion.news_keyword_whitelist)
+    try:
+        existing = store.read("news_sentiment")
+    except FileNotFoundError:
+        existing = pd.DataFrame(columns=SENTIMENT_COLUMNS)
+
+    # Scored articles are published without their text (see the end of this function), so
+    # they cannot be judged again by what they say: they stay as they were.
+    scored_keys = set(zip(existing["doc_id"], existing["ticker"], strict=False))
+    stored_without_text = [
+        key in scored_keys and not text
+        for key, text in zip(
+            zip(news["article_id"], news["ticker"], strict=False),
+            news[["description", "content"]].fillna("").astype(str).agg("".join, axis=1),
+            strict=False,
+        )
+    ]
+    relevant = relevance_mask(news, settings.ingestion.news_keyword_whitelist) | pd.Series(
+        stored_without_text, index=news.index, dtype=bool
+    )
     if not relevant.all():
         logger.info(
             "Skipping %d of %d articles that do not name their company.",
@@ -89,10 +108,6 @@ def run_scoring() -> None:
             logger.warning("Dropping %d articles without a valid session date.", missing_sessions)
             news = news.dropna(subset=["session_date"])
 
-    try:
-        existing = store.read("news_sentiment")
-    except FileNotFoundError:
-        existing = pd.DataFrame(columns=SENTIMENT_COLUMNS)
     existing = existing.loc[
         [
             (doc_id, ticker) in available_articles
@@ -150,6 +165,16 @@ def run_scoring() -> None:
     store.write("news_sentiment", sentiment, overwrite=True)
     daily = aggregate_daily(sentiment)
     store.write("daily_sentiment", daily, overwrite=True)
+
+    # The repository is public and the news provider only licenses the text for our own use,
+    # so the published table keeps title, link and source for scored articles, not the text.
+    scored = set(zip(sentiment["doc_id"], sentiment["ticker"], strict=False))
+    published = all_news.loc[
+        [key in scored for key in zip(all_news["article_id"], all_news["ticker"], strict=False)]
+    ].copy()
+    published["description"] = None
+    published["content"] = None
+    store.write("news", published, overwrite=True)
 
     logger.info(
         "Scored %d new news articles across %d tickers; %d total scored.",

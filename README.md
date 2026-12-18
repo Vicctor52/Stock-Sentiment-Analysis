@@ -1,171 +1,99 @@
 # Financial Sentiment Lab
 
-An ongoing financial data project that combines market news, FinBERT sentiment
-analysis, and stock returns to explore how news sentiment relates to market
-behavior.
+Does the tone of financial news say anything about how stocks move? This project
+collects news and prices for 15 large US companies every trading day, scores each
+article with [FinBERT](https://huggingface.co/ProsusAI/finbert), and tests whether
+sentiment lines up with, or comes before, returns.
 
-The project includes an automated data pipeline and an interactive dashboard.
-It is designed to grow over time as new market sessions are collected.
+A GitHub Actions job runs on weekdays after the NYSE close, adds the new data to
+this repository, and a [Streamlit dashboard](streamlit_app.py) reads it.
 
-## Dashboard preview
+## What the data shows
 
-The screenshots show the current dashboard using the locally available
-processed data. They are point-in-time examples; displayed values will change
-as the dataset expands.
+At the time of writing, with about two months of data:
 
+- **Same session: yes, a clear link.** On a day when a company's news is more
+  positive than the others', its stock tends to do better than theirs the same day
+  (rank correlation about +0.25, 95% interval roughly +0.17 to +0.33, over 41 sessions).
+  This is expected: news often reports a move that already happened.
+- **Next sessions: no evidence.** One session later the correlation is about -0.02
+  and two sessions later about -0.07, and neither is distinguishable from zero.
+- **Per company, nothing holds up well.** Three of the 45 company-and-lag cells pass
+  the multiple-testing correction, and none of the Granger tests do. With a few dozen
+  sessions per company, single cells are weak evidence.
 
-### Overview charts and ticker filtering
+In short, **sentiment does not predict next-day returns in this data**; it mostly
+describes the day it is published. These are exploratory results on a short sample,
+not investment advice. The dashboard always shows the current figures; the numbers
+above will move as data accumulates.
 
+## How the result is computed
 
-The overview shows the latest sentiment metrics, the daily sentiment index and the daily 
-log returns for the selected tickers, giving a quick snapshot of the collected news data.
+Each session, companies are ranked by that day's sentiment and by their later return,
+and the Spearman correlation between the two rankings is averaged over sessions, with
+a t-test across sessions. Sentiment is first centred on each company's own average, so
+a company that always has good press does not drive the result. Per-company lead-lag
+correlations and Granger tests are also run, with false-discovery-rate correction.
 
+Details that matter, and are easy to get wrong:
 
-<img src="docs/images/dashboard-overview.png" alt="Dashboard overview" width="600" />
-
-The first chart compares the daily sentiment index for the different tickers across time. It is obtained by using 
-the model FinBERT to analyze different news related to tickers
-
-
-
-<p align="center">
-  <img src="docs/images/daily%20logs.png" alt="Daily log returns compared across tickers" width="100%">
-  <br><em>Daily log returns</em>
-  <br>Each line represents a ticker's daily log return, making it easier to compare their movements across market sessions.
-</p>
-
-<p align="center">
-  <img src="docs/images/AAPL_filter.png" alt="Daily sentiment and log returns filtered to AAPL" width="100%">
-  <br><em>Sentiment and returns filtered to AAPL</em>
-  <br>With AAPL selected, the dashboard shows its daily sentiment index and log returns, aligned by trading session.
-</p>
-
-The second chart compares daily log returns across tickers. The third filters
-the dashboard to AAPL, so its daily sentiment index and log returns can be
-viewed together over the same period.
-
-
-### Granger and lead lag correlation analysis
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="docs/images/dashboard-lead-lag.png" alt="Lead-lag correlation results by ticker" width="100%">
-      <br><em>Lead-lag analysis</em>
-      <br><small>Correlation results summarize the relationship between sentiment and returns at different session lags, including adjusted p-values and observation counts.</small>
-    </td>
-    <td align="center">
-      <img src="docs/images/dashboard-granger.png" alt="Granger test results by ticker" width="100%">
-      <br><em>Granger analysis</em>
-      <br><small>Granger test statistics show whether past sentiment helps explain returns at tested lags; with the current small sample, these results are exploratory.</small>
-    </td>
-  </tr>
-</table>
-
-
-
-## Project status and data limitations
-
-This is a long-term project: a scheduled GitHub Actions workflow is set up to
-collect and process new data on weekdays. After the initial local bootstrap
-and workflow setup, each successful run updates the processed data and its
-checkpoint so the historical dataset can keep growing.
-
-There are currently too few observations to take the analysis results
-seriously. Daily sentiment indices, lead-lag correlations, and Granger test
-results are preliminary and should not be treated as reliable conclusions.
-The project needs a substantially larger dataset before these results can be
-meaningfully assessed.
-
-
-
-## What it does
-
-- Ingests stock prices from yfinance and financial news from Currents or GNews.
-- Normalizes timestamps to UTC and assigns news to NYSE trading sessions.
-- Cleans article text and scores it with FinBERT.
-- Aggregates article sentiment by ticker and session.
-- Calculates log returns, lead-lag correlations, and Granger tests with
-  false-discovery-rate correction.
-- Presents the processed data and analysis in a Streamlit dashboard.
-
-## Scope
-
-The project currently collects and processes financial news and market-price data for a configurable set of stocks. Its primary focus is to build a growing, reliable historical dataset through automated daily ingestion. As the dataset expands, it will provide a stronger foundation for analyzing how news sentiment relates to market returns and for evaluating predictive approaches.
-
-## Future plans
-
-- **Move data storage to the cloud:** keep the repository focused on code and
-  use cloud storage for the growing historical dataset.
-- **Add predictive modeling:** once enough data has accumulated, evaluate
-  whether sentiment can support reliable out-of-sample predictions.
-- **Backfill historical data:** extend the current dataset further into the
-  past while preserving the existing data format and pipeline.
-- **Publish the dashboard online:** keep a hosted version available so it can
-  be explored without cloning or downloading the repository.
-
-
-## How the pipeline works
+- News published after the NYSE close belongs to the next session.
+- Lags are counted in trading sessions, not rows: a company can have sessions with no news.
+- An article is kept for a company only if its title, description or content names it
+  (for example `Meta`, `Instagram`; the list is in `config/settings.yaml`).
+- Prices are re-downloaded from the first stored session on every run, so adjusted
+  closes stay correct after splits and dividends.
 
 ```mermaid
 flowchart LR
     Y[yfinance] --> ING[Ingestion]
-    N[Currents or GNews API] --> ING
-    ING --> NRM[UTC normalization + NYSE sessions]
-    NRM --> PQ[(Parquet)]
-    PQ --> NLP[Cleaning + FinBERT]
+    N[Currents API] --> ING
+    ING --> REL[Relevance filter + NYSE sessions]
+    REL --> NLP[FinBERT]
     NLP --> DS[(Daily sentiment)]
-    PQ --> AN[Returns + lead-lag + Granger]
-    DS --> AN
-    AN --> RES[(Results)]
-    RES --> DASH[Streamlit + Plotly]
+    ING --> PR[(Prices + returns)]
+    DS --> AN[Lead-lag + Granger]
+    PR --> AN
+    AN --> DASH[Streamlit dashboard]
 ```
 
-The daily command processes data through the latest completed NYSE session.
-Its first run bootstraps a configurable **20-calendar-day** window by default
-(this is not 20 trading sessions). Prices include a prior session to seed the
-first log return. News is assigned to sessions using exchange close times.
+## Data and attribution
 
-After bootstrap, the pipeline uses a checkpoint to continue from the last
-successfully processed session and catches up after missed runs. News
-collection starts at the checkpoint session's close, so already-processed
-sessions are not fetched again.
+- **News:** [Currents API](https://currentsapi.services/), free plan. The tables in
+  this repository keep each article's title, link, source and sentiment score, but
+  **not the article text**: the text is read for scoring and then discarded.
+- **Prices:** Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance),
+  for research and personal use.
+- **Model:** [ProsusAI/finbert](https://huggingface.co/ProsusAI/finbert).
 
-## Quick start
+Articles belong to their publishers; follow the links to read them.
 
-### Requirements
+## Run it
 
-- Python 3.12
-- [uv](https://docs.astral.sh/uv/)
-- An API key for the configured news provider (`CURRENTS_API_KEY` by default)
+### Dashboard only
 
-### Install and configure
+The processed data is in the repository, so the dashboard runs without API keys:
+
+```bash
+pip install -r requirements.txt
+streamlit run streamlit_app.py
+```
+
+### Full pipeline
+
+Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/) and a
+[Currents](https://currentsapi.services/) API key.
 
 ```bash
 uv venv --python 3.12
 uv pip install -r requirements-pipeline.txt
-cp .env.example .env
-```
-
-Add your news provider API key to `.env`. Use `GNEWS_API_KEY` if
-`ingestion.news_provider` is set to `gnews` in `config/settings.yaml`.
-
-### Bootstrap data and open the dashboard
-
-The repository does not include a ready-to-use sample dataset. Run the daily
-pipeline once to fetch and process the initial data:
-
-```bash
+cp .env.example .env   # add CURRENTS_API_KEY
 uv run python -m finsent daily
-uv run streamlit run streamlit_app.py
 ```
 
-The first run also downloads FinBERT model files and scores the collected
-articles, so it may take longer than subsequent runs. The dashboard reads
-Parquet files from `data/processed`; without those files, there is no local
-history to display.
-
-Individual pipeline stages are available when needed:
+`daily` ingests, scores and analyzes up to the latest closed session, and rewrites
+`data/processed`. The first run downloads FinBERT. It spends API quota, so to try
+changes, work on a copy of the data. The stages can also be run on their own:
 
 ```bash
 uv run python -m finsent ingest
@@ -173,51 +101,33 @@ uv run python -m finsent score
 uv run python -m finsent analyze
 ```
 
-## Automated data collection
+Tests and lint, as in CI:
 
-The [daily pipeline workflow](.github/workflows/daily_pipeline.yml) is
-scheduled for weekdays at **22:30 UTC** and can also be started manually from
-the GitHub Actions tab. It updates the processed Parquet files and checkpoint
-in the repository, allowing data to persist between temporary GitHub Actions
-runners.
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
 
-Before enabling the scheduled workflow:
+## Automated collection
 
-1. Run `uv run python -m finsent daily` locally for the initial bootstrap.
-2. Commit and push the processed tables and checkpoint:
+The [daily workflow](.github/workflows/daily_pipeline.yml) runs on weekdays at
+**22:30 UTC** and can be started by hand from the Actions tab. It commits the Parquet
+tables and the checkpoint to `main`, which is how data persists between runners and how
+a hosted dashboard stays current.
 
-   ```bash
-   git add -f data/processed/*.parquet data/processed/pipeline_state.json
-   git commit -m "chore(data): bootstrap pipeline"
-   git push
-   ```
-
-3. Add the selected provider key (`CURRENTS_API_KEY` or `GNEWS_API_KEY`) under
-   the repository's **Settings → Secrets and variables → Actions**.
-4. Set **Settings → Actions → General → Workflow permissions** to **Read and
-   write permissions**, and ensure the workflow is on the default branch.
-
-The workflow checks for the bootstrap checkpoint and required Parquet tables
-before running. It will not start a bootstrap on its temporary runner. The
-dashboard reads local files; it does not fetch the workflow's data from GitHub
-automatically. To view newer results locally, pull the repository changes and
-reload the dashboard.
+To run your own copy: bootstrap locally with `uv run python -m finsent daily`, commit
+`data/processed` with `git add -f`, add `CURRENTS_API_KEY` under **Settings → Secrets
+and variables → Actions**, and set **Workflow permissions** to read and write. The
+workflow refuses to run without the bootstrap files.
 
 ## News providers
 
-Currents is the default provider. Its free plan limits searches to 7 calendar
-days and 20 results, so the pipeline splits date ranges into 7-day windows and
-fetches up to `ingestion.news_max_pages` pages per ticker and window (3 by
-default).
-
-GNews can be selected with `ingestion.news_provider: gnews`. Its settings use
-7-day windows by default, up to 10 articles per request, and one page per
-ticker and window. The free plan has a 100-request daily quota, limits history
-to 30 days, and may not return articles from the most recent 12 hours. For
-near-real-time daily runs, use Currents or a GNews plan without that delay.
-
-Other ingestion settings, including tickers, model, date windows, and analysis
-lags, are in `config/settings.yaml` and `config/tickers.yaml`.
+Currents is the default. Its free plan allows 250 requests a day, 20 results per
+request, a 7-day search span and 30 days of history, and cuts descriptions at 300
+characters, so the pipeline splits busy windows in halves to avoid missing articles.
+GNews can be selected with `ingestion.news_provider: gnews`. Tickers, aliases, model and
+lags are in `config/settings.yaml` and `config/tickers.yaml`.
 
 ## Project structure
 
@@ -225,24 +135,22 @@ lags, are in `config/settings.yaml` and `config/tickers.yaml`.
 finsent/
   ingestion/   news and price clients
   storage/     schemas and Parquet persistence
-  nlp/         text cleaning, FinBERT, and daily aggregation
-  analysis/    session alignment, returns, lead-lag, and Granger
-  pipeline/    pipeline orchestrators
+  nlp/         cleaning, relevance filter, FinBERT, daily aggregation
+  analysis/    session alignment, returns, lead-lag, Granger
+  pipeline/    stage orchestrators
   dashboard/   Streamlit application
-config/        ticker and application settings
-data/          raw, processed, cache, and sample data
-docs/images/   dashboard screenshots used in this README
+config/        tickers and settings
 tests/         unit and synthetic tests
 ```
 
 ## Environment variables
 
-`.env.example` lists the supported local variables:
+- `CURRENTS_API_KEY`: required with Currents.
+- `GNEWS_API_KEY`: required with GNews.
+- `HF_TOKEN`: optional, for model downloads.
 
-- `CURRENTS_API_KEY` — required when using Currents.
-- `GNEWS_API_KEY` — required when using GNews.
-- `HF_TOKEN` — optional Hugging Face token for model downloads.
+Never commit `.env`. In GitHub Actions, use repository secrets.
 
-Never commit `.env` or API keys. For GitHub Actions, configure the selected
-provider key as a repository secret.
+## License
 
+[MIT](LICENSE) for the code. News content is not included and remains with its publishers.
