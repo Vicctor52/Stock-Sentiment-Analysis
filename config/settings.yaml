@@ -11,6 +11,9 @@ ingestion:
   price_period: 12mo
   price_interval: 1d
   news_provider: currents
+  # Providers queried on every run, in order of priority for articles several return.
+  # Uncomment once the FINNHUB_API_KEY secret exists: news_providers: [currents, finnhub]
+  # news_providers: [currents]
   news_page_size: 20
   news_chunk_days: 7
   news_max_pages: 3

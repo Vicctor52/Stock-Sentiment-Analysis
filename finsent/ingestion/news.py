@@ -4,12 +4,13 @@ import pandas as pd
 
 from finsent.ingestion.providers.base import empty_news_frame
 from finsent.ingestion.providers.currents import fetch_currents
+from finsent.ingestion.providers.finnhub import fetch_finnhub
 from finsent.ingestion.providers.gnews import fetch_gnews
 from finsent.logging import get_logger
 
 logger = get_logger(__name__)
 
-_SUPPORTED_PROVIDERS = ("currents", "gnews")
+_SUPPORTED_PROVIDERS = ("currents", "gnews", "finnhub")
 
 
 def fetch_news(
@@ -42,7 +43,7 @@ def fetch_news(
         strict: Re-raise ticker-level errors so scheduled runs do not mark a
             partially collected interval as complete.
         provider: News provider to use. Supported values are ``currents``
-            (default) and ``gnews``.
+            (default), ``gnews`` and ``finnhub``.
         gnews_max_articles: Articles per GNews request. The free plan caps this
             at 10 and paid plans allow up to 100.
         gnews_chunk_days: Maximum inclusive calendar days per GNews request.
@@ -57,7 +58,7 @@ def fetch_news(
     Returns:
         A normalized DataFrame with one row per article and ticker. Columns:
         article_id, ticker, source_name, published_utc, title, description,
-        content, url, ingested_at.
+        content, url, ingested_at, provider.
     """
     provider_name = provider.strip().lower()
     if provider_name not in _SUPPORTED_PROVIDERS:
@@ -72,7 +73,7 @@ def fetch_news(
         raise ValueError("Both from_date and to_date are required for a date range.")
 
     if provider_name == "gnews":
-        return fetch_gnews(
+        frame = fetch_gnews(
             tickers,
             max_articles=gnews_max_articles,
             from_date=from_date,
@@ -84,14 +85,19 @@ def fetch_news(
             strict=strict,
             keywords=keywords or {},
         )
+    elif provider_name == "finnhub":
+        frame = fetch_finnhub(tickers, from_date=from_date, to_date=to_date, strict=strict)
+    else:
+        frame = fetch_currents(
+            tickers,
+            page_size=page_size,
+            from_date=from_date,
+            to_date=to_date,
+            chunk_days=chunk_days,
+            max_pages=max_pages,
+            strict=strict,
+            keywords=keywords or {},
+        )
 
-    return fetch_currents(
-        tickers,
-        page_size=page_size,
-        from_date=from_date,
-        to_date=to_date,
-        chunk_days=chunk_days,
-        max_pages=max_pages,
-        strict=strict,
-        keywords=keywords or {},
-    )
+    frame["provider"] = provider_name
+    return frame

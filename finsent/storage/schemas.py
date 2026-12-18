@@ -8,6 +8,7 @@ NEWS_ARTICLES_COLUMNS = [
     "content",
     "url",
     "ingested_at",
+    "provider",
 ]
 
 PRICES_COLUMNS = [
