@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pandas as pd
+
 from finsent.config import load_settings, load_tickers
 from finsent.ingestion.news import fetch_news
 from finsent.ingestion.prices import fetch_prices
@@ -7,6 +9,83 @@ from finsent.logging import get_logger
 from finsent.storage.parquet_store import ParquetStore
 
 logger = get_logger(__name__)
+
+
+def _search_queries(tickers: list[str], settings) -> dict[str, str]:
+    """Build the per-ticker search query from the alias whitelist and the exclusions."""
+    whitelist = getattr(settings.ingestion, "news_keyword_whitelist", {}) or {}
+    exclude = getattr(settings.ingestion, "news_keyword_exclude", {}) or {}
+
+    keywords: dict[str, str] = {}
+    for ticker in tickers:
+        # The search ignores case, so aliases that differ only in case are one phrase.
+        unique: dict[str, str] = {}
+        for phrase in whitelist.get(ticker, []):
+            unique.setdefault(phrase.casefold(), phrase)
+        phrases = list(unique.values())
+        if phrases:
+            query = " OR ".join(f'"{p}"' for p in phrases)
+        else:
+            query = ticker
+        exc = exclude.get(ticker, [])
+        if exc:
+            exc_str = " ".join(f"-{e}" for e in exc)
+            query = f"{query} {exc_str}"
+        keywords[ticker] = query
+    return keywords
+
+
+def _provider_kwargs(provider: str, settings, keywords: dict[str, str]) -> dict[str, object]:
+    """Return the ``fetch_news`` arguments that configure one provider."""
+    if provider == "gnews":
+        return {
+            "provider": "gnews",
+            "gnews_max_articles": settings.ingestion.gnews_max_articles,
+            "gnews_chunk_days": settings.ingestion.gnews_chunk_days,
+            "gnews_max_pages": settings.ingestion.gnews_max_pages,
+            "gnews_language": settings.ingestion.gnews_language,
+            "gnews_country": settings.ingestion.gnews_country,
+            "keywords": keywords,
+        }
+    if provider == "finnhub":
+        return {"provider": "finnhub"}
+    return {
+        "provider": "currents",
+        "page_size": settings.ingestion.news_page_size,
+        "chunk_days": settings.ingestion.news_chunk_days,
+        "max_pages": settings.ingestion.news_max_pages,
+        "keywords": keywords,
+    }
+
+
+def _keep_first_provider(news: pd.DataFrame, store: ParquetStore) -> pd.DataFrame:
+    """Label articles that are already stored with the provider that stored them first.
+
+    The store keeps the latest copy of an article, so without this a second provider that returns
+    the same article would take over its label. Rows stored before the column existed came from
+    Currents.
+    """
+    try:
+        stored = store.read("news")
+    except FileNotFoundError:
+        return news
+    stored_provider = dict(
+        zip(
+            zip(stored["article_id"], stored["ticker"], strict=False),
+            stored["provider"].fillna("currents"),
+            strict=False,
+        )
+    )
+    news = news.copy()
+    news["provider"] = [
+        stored_provider.get(key, provider)
+        for key, provider in zip(
+            zip(news["article_id"], news["ticker"], strict=False),
+            news["provider"],
+            strict=False,
+        )
+    ]
+    return news
 
 
 def run_ingestion(
@@ -64,62 +143,35 @@ def run_ingestion(
     store.write("prices", prices)
     logger.info("Price ingestion complete. %d rows saved.", len(prices))
 
-    try:
-        provider = settings.ingestion.news_provider
-        # Build per‑ticker search keywords from the whitelist / exclude config
-        whitelist = getattr(settings.ingestion, "news_keyword_whitelist", {}) or {}
-        exclude = getattr(settings.ingestion, "news_keyword_exclude", {}) or {}
-
-        keywords: dict[str, str] = {}
-        for ticker in tickers:
-            # The search ignores case, so aliases that differ only in case are one phrase.
-            unique: dict[str, str] = {}
-            for phrase in whitelist.get(ticker, []):
-                unique.setdefault(phrase.casefold(), phrase)
-            phrases = list(unique.values())
-            if phrases:
-                query = " OR ".join(f'"{p}"' for p in phrases)
+    providers = settings.ingestion.news_providers or [settings.ingestion.news_provider]
+    keywords = _search_queries(tickers, settings)
+    frames: list[pd.DataFrame] = []
+    for provider in providers:
+        news_kwargs = _provider_kwargs(provider, settings, keywords)
+        try:
+            if strict or news_from is not None:
+                frames.append(
+                    fetch_news(
+                        tickers,
+                        from_date=news_from,
+                        to_date=news_to,
+                        strict=strict,
+                        **news_kwargs,
+                    )
+                )
             else:
-                query = ticker
-            exc = exclude.get(ticker, [])
-            if exc:
-                exc_str = " ".join(f"-{e}" for e in exc)
-                query = f"{query} {exc_str}"
-            keywords[ticker] = query
+                frames.append(fetch_news(tickers, **news_kwargs))
+        except ValueError as exc:
+            if strict:
+                raise
+            logger.warning("Skipping %s news ingestion: %s", provider, exc)
 
-        if provider == "gnews":
-            news_kwargs = {
-                "provider": "gnews",
-                "gnews_max_articles": settings.ingestion.gnews_max_articles,
-                "gnews_chunk_days": settings.ingestion.gnews_chunk_days,
-                "gnews_max_pages": settings.ingestion.gnews_max_pages,
-                "gnews_language": settings.ingestion.gnews_language,
-                "gnews_country": settings.ingestion.gnews_country,
-                "keywords": keywords,
-            }
-        else:
-            news_kwargs = {
-                "provider": "currents",
-                "page_size": settings.ingestion.news_page_size,
-                "chunk_days": settings.ingestion.news_chunk_days,
-                "max_pages": settings.ingestion.news_max_pages,
-                "keywords": keywords,
-            }
-        if strict or news_from is not None:
-            news = fetch_news(
-                tickers,
-                from_date=news_from,
-                to_date=news_to,
-                strict=strict,
-                **news_kwargs,
-            )
-        else:
-            news = fetch_news(tickers, **news_kwargs)
-    except ValueError as exc:
-        if strict:
-            raise
-        logger.warning("Skipping news ingestion: %s", exc)
+    if not frames:
         return
+
+    # Providers listed first win when several return the same article.
+    news = pd.concat(frames, ignore_index=True)
+    news = news.drop_duplicates(subset=["article_id", "ticker"], keep="first")
 
     if news.empty:
         logger.warning("No news articles fetched; skipping news write.")
@@ -127,5 +179,6 @@ def run_ingestion(
             store.write("news", news)
         return
 
+    news = _keep_first_provider(news, store)
     store.write("news", news)
     logger.info("News ingestion complete. %d rows saved.", len(news))

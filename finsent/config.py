@@ -20,7 +20,10 @@ class IngestionConfig(BaseModel):
 
     price_period: str
     price_interval: str
-    news_provider: Literal["currents", "gnews"] = "currents"
+    news_provider: Literal["currents", "gnews", "finnhub"] = "currents"
+    # Providers queried on every run, in order of priority for articles several of them return.
+    # When empty, ``news_provider`` alone is used.
+    news_providers: list[Literal["currents", "gnews", "finnhub"]] = Field(default_factory=list)
     news_page_size: int = Field(default=20, gt=0)
     news_chunk_days: int = Field(default=7, ge=2)
     news_max_pages: int = Field(default=3, ge=1)

@@ -22,6 +22,9 @@ class FakeStore:
     def write(self, table: str, frame: pd.DataFrame) -> None:
         self.writes[table] = frame
 
+    def read(self, table: str) -> pd.DataFrame:
+        raise FileNotFoundError(table)
+
 
 def _settings() -> SimpleNamespace:
     return SimpleNamespace(
@@ -30,6 +33,7 @@ def _settings() -> SimpleNamespace:
             price_period="12mo",
             price_interval="1d",
             news_provider="currents",
+            news_providers=[],
             news_page_size=50,
             news_chunk_days=7,
             news_max_pages=3,
@@ -53,6 +57,7 @@ def _news() -> pd.DataFrame:
         {
             "article_id": ["a1"],
             "ticker": ["NVDA"],
+            "provider": ["currents"],
         }
     )
 
@@ -196,3 +201,75 @@ def test_run_ingestion_skips_empty_news(
 
     store = FakeStore.instances[0]
     assert set(store.writes) == {"prices"}
+
+
+def _provider_news(provider: str, ids: list[str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {"article_id": ids, "ticker": ["NVDA"] * len(ids), "provider": [provider] * len(ids)}
+    )
+
+
+def _run_with_providers(monkeypatch: pytest.MonkeyPatch, settings, fake_news, **kwargs) -> None:
+    FakeStore.instances.clear()
+    monkeypatch.setattr(ingest, "load_settings", lambda: settings)
+    monkeypatch.setattr(ingest, "load_tickers", lambda: {"tickers": ["NVDA"]})
+    monkeypatch.setattr(ingest, "ParquetStore", FakeStore)
+    monkeypatch.setattr(ingest, "fetch_prices", lambda *args, **kwargs: _prices())
+    monkeypatch.setattr(ingest, "fetch_news", fake_news)
+    ingest.run_ingestion(**kwargs)
+
+
+def test_run_ingestion_queries_every_configured_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    settings.ingestion.news_providers = ["currents", "finnhub"]
+    calls = []
+
+    def fake_news(tickers, **kwargs):
+        calls.append(kwargs["provider"])
+        # Both providers return article "a2"; the one listed first keeps it.
+        return _provider_news(
+            kwargs["provider"], ["a1", "a2"] if calls[-1] == "currents" else ["a2", "a3"]
+        )
+
+    _run_with_providers(monkeypatch, settings, fake_news)
+
+    assert calls == ["currents", "finnhub"]
+    written = FakeStore.instances[0].writes["news"]
+    assert dict(zip(written["article_id"], written["provider"], strict=True)) == {
+        "a1": "currents",
+        "a2": "currents",
+        "a3": "finnhub",
+    }
+
+
+def test_run_ingestion_skips_a_provider_without_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    settings.ingestion.news_providers = ["currents", "finnhub"]
+
+    def fake_news(tickers, **kwargs):
+        if kwargs["provider"] == "finnhub":
+            raise ValueError("FINNHUB_API_KEY environment variable not set")
+        return _provider_news("currents", ["a1"])
+
+    _run_with_providers(monkeypatch, settings, fake_news)
+
+    assert FakeStore.instances[0].writes["news"]["article_id"].tolist() == ["a1"]
+
+
+def test_run_ingestion_strict_stops_when_a_provider_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    settings.ingestion.news_providers = ["currents", "finnhub"]
+
+    def fake_news(tickers, **kwargs):
+        if kwargs["provider"] == "finnhub":
+            raise ValueError("FINNHUB_API_KEY environment variable not set")
+        return _provider_news("currents", ["a1"])
+
+    with pytest.raises(ValueError, match="FINNHUB_API_KEY"):
+        _run_with_providers(monkeypatch, settings, fake_news, strict=True)

@@ -48,18 +48,27 @@ jobs:
       - run: uv pip install -r requirements-pipeline.txt
       - name: Require news API credentials
         run: |
-          provider=$(uv run python -c "from finsent.config import load_settings; print(load_settings().ingestion.news_provider)")
-          case "$provider" in
-            gnews) test -n "$GNEWS_API_KEY" ;;
-            *) test -n "$CURRENTS_API_KEY" ;;
-          esac
+          providers=$(uv run python -c "from finsent.config import load_settings; s = load_settings().ingestion; print(' '.join(s.news_providers or [s.news_provider]))")
+          for provider in $providers; do
+            case "$provider" in
+              gnews) key="$GNEWS_API_KEY" ;;
+              finnhub) key="$FINNHUB_API_KEY" ;;
+              *) key="$CURRENTS_API_KEY" ;;
+            esac
+            if [ -z "$key" ]; then
+              echo "Missing API key for news provider: $provider" >&2
+              exit 1
+            fi
+          done
         env:
           CURRENTS_API_KEY: ${{ secrets.CURRENTS_API_KEY }}
           GNEWS_API_KEY: ${{ secrets.GNEWS_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
       - run: uv run python -m finsent daily
         env:
           CURRENTS_API_KEY: ${{ secrets.CURRENTS_API_KEY }}
           GNEWS_API_KEY: ${{ secrets.GNEWS_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
       - name: Persist processed data
         run: |
           git config user.name "github-actions[bot]"
