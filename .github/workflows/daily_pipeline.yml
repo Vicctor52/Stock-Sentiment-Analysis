@@ -44,6 +44,7 @@ jobs:
         with:
           path: ~/.cache/huggingface
           key: hf-${{ hashFiles('requirements-pipeline.txt') }}
+      - run: uv venv
       - run: uv pip install -r requirements-pipeline.txt
       - name: Require news API credentials
         run: |
