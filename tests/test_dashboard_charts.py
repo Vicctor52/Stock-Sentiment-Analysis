@@ -81,6 +81,14 @@ def test_correlation_heatmap_puts_joint_result_first_and_stars_clear_results() -
     ]
 
 
+def test_correlation_heatmap_leaves_out_rows_computed_from_one_provider() -> None:
+    split = _lead_lag_frame().query("ticker == 'ALL'").assign(source="news:finnhub", r=-0.9)
+
+    figure = build_correlation_heatmap(pd.concat([_lead_lag_frame(), split]), method="spearman")
+
+    assert [list(row) for row in figure.data[0].text][0] == ["0.25*", ""]
+
+
 def test_correlation_heatmap_uses_only_the_chosen_method() -> None:
     figure = build_correlation_heatmap(_lead_lag_frame(), method="pearson")
 

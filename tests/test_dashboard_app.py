@@ -11,7 +11,7 @@ from finsent.storage.schemas import GRANGER_COLUMNS, LEAD_LAG_COLUMNS
 _APP = Path(__file__).resolve().parents[1] / "streamlit_app.py"
 
 
-def _write_tables(directory) -> None:
+def _write_tables(directory, by_provider: bool = False) -> None:
     sessions = pd.bdate_range("2026-11-02", periods=12)
     tickers = ["AAPL", "NVDA"]
     rng = np.random.default_rng(1)
@@ -64,6 +64,16 @@ def _write_tables(directory) -> None:
         ],
         columns=LEAD_LAG_COLUMNS,
     )
+    if by_provider:
+        split = lead_lag[lead_lag["ticker"] == "ALL"].copy()
+        lead_lag = pd.concat(
+            [
+                lead_lag,
+                split.assign(source="news:finnhub"),
+                split.assign(source="news:currents"),
+            ],
+            ignore_index=True,
+        )
     granger = pd.DataFrame(
         [
             {
@@ -131,6 +141,22 @@ def test_dashboard_renders_every_tab_with_data(monkeypatch, tmp_path) -> None:
         "Sessions with news",
         "Latest session",
     ]
+
+
+def test_dashboard_shows_the_result_by_news_source_only_when_there_is_one(
+    monkeypatch, tmp_path
+) -> None:
+    _write_tables(tmp_path, by_provider=True)
+    with_split = _run(tmp_path, monkeypatch)
+
+    other = tmp_path / "without"
+    other.mkdir()
+    _write_tables(other)
+    without_split = _run(other, monkeypatch)
+
+    assert not with_split.exception and not without_split.exception
+    assert "Same result by news source" in [header.value for header in with_split.subheader]
+    assert "Same result by news source" not in [header.value for header in without_split.subheader]
 
 
 def test_dashboard_runs_without_any_table(monkeypatch, tmp_path) -> None:

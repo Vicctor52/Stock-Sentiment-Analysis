@@ -94,6 +94,8 @@ def run_ingestion(
     price_start: str | None = None,
     price_end: str | None = None,
     strict: bool = False,
+    providers: list[str] | None = None,
+    fetch_price_history: bool = True,
 ) -> None:
     """Run the ingestion stage for prices and news.
 
@@ -106,6 +108,15 @@ def run_ingestion(
     News ingestion is skipped when the API key for the configured provider is
     not available. Both tables are deduplicated by their primary keys via
     ``ParquetStore``.
+
+    Args:
+        news_from: Optional ISO timestamp lower bound for news.
+        news_to: Optional exclusive ISO timestamp upper bound for news.
+        price_start: Optional first date of the price download.
+        price_end: Optional last date of the price download.
+        strict: Raise on any failure instead of skipping what cannot be fetched.
+        providers: News providers to query instead of the configured ones.
+        fetch_price_history: Set to false to collect news only.
     """
     settings = load_settings()
     tickers_config = load_tickers()
@@ -117,33 +128,34 @@ def run_ingestion(
 
     store = ParquetStore(root=Path(settings.storage.processed_dir))
 
-    period: str = settings.ingestion.price_period
-    interval: str = settings.ingestion.price_interval
+    if fetch_price_history:
+        period: str = settings.ingestion.price_period
+        interval: str = settings.ingestion.price_interval
 
-    logger.info(
-        "Fetching prices for %d tickers (period=%s, interval=%s)",
-        len(tickers),
-        period,
-        interval,
-    )
-    if price_start is None:
-        if strict:
-            prices = fetch_prices(tickers, period=period, interval=interval, strict=True)
-        else:
-            prices = fetch_prices(tickers, period=period, interval=interval)
-    else:
-        prices = fetch_prices(
-            tickers,
-            period=period,
-            interval=interval,
-            start=price_start,
-            end=price_end,
-            strict=strict,
+        logger.info(
+            "Fetching prices for %d tickers (period=%s, interval=%s)",
+            len(tickers),
+            period,
+            interval,
         )
-    store.write("prices", prices)
-    logger.info("Price ingestion complete. %d rows saved.", len(prices))
+        if price_start is None:
+            if strict:
+                prices = fetch_prices(tickers, period=period, interval=interval, strict=True)
+            else:
+                prices = fetch_prices(tickers, period=period, interval=interval)
+        else:
+            prices = fetch_prices(
+                tickers,
+                period=period,
+                interval=interval,
+                start=price_start,
+                end=price_end,
+                strict=strict,
+            )
+        store.write("prices", prices)
+        logger.info("Price ingestion complete. %d rows saved.", len(prices))
 
-    providers = settings.ingestion.news_providers or [settings.ingestion.news_provider]
+    providers = providers or settings.ingestion.news_providers or [settings.ingestion.news_provider]
     keywords = _search_queries(tickers, settings)
     frames: list[pd.DataFrame] = []
     for provider in providers:

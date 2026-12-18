@@ -11,7 +11,7 @@ from finsent.dashboard.charts import (
     build_sentiment_chart,
 )
 from finsent.dashboard.data import DashboardData, load_dashboard_data, load_recent_headlines
-from finsent.dashboard.summary import describe_joint_result
+from finsent.dashboard.summary import describe_joint_result, joint_result_by_provider
 
 _DEFAULT_OVERVIEW_TICKERS = 5
 
@@ -145,6 +145,14 @@ def _lead_lag(data: DashboardData, alpha: float) -> None:
         "With a few dozen sessions per ticker, single cells are weak evidence: expect a few "
         "stars by chance across 15 tickers."
     )
+    by_provider = joint_result_by_provider(data.lead_lag)
+    if not by_provider.empty:
+        st.subheader("Same result by news source")
+        st.caption(
+            "The joint result again, using only the articles each provider supplied. If the "
+            "sources agree, where the news came from does not explain the result."
+        )
+        st.dataframe(by_provider, hide_index=True)
     with st.expander("Full table"):
         st.dataframe(
             data.lead_lag.sort_values(["adjusted_p", "p_value"], na_position="last"),

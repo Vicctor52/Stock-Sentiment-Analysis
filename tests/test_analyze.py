@@ -115,3 +115,74 @@ def test_run_analysis_requires_inputs(monkeypatch, tmp_path):
 
     with pytest.raises(FileNotFoundError):
         analyze.run_analysis()
+
+
+def _news_with_providers() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Six tickers with one scored article per session, alternating between two providers."""
+    rng = np.random.default_rng(5)
+    sessions = pd.date_range("2024-01-02", periods=30, freq="B")
+    scored, news = [], []
+    for ticker in ("A", "B", "C", "D", "E", "F"):
+        for index, date in enumerate(sessions):
+            article_id = f"{ticker}{index}"
+            provider = "currents" if index % 2 == 0 else "finnhub"
+            scored.append(
+                {
+                    "doc_id": article_id,
+                    "ticker": ticker,
+                    "session_date": date,
+                    "label": rng.choice(["positive", "negative", "neutral"]),
+                    "score": float(rng.normal()),
+                }
+            )
+            news.append({"article_id": article_id, "ticker": ticker, "provider": provider})
+    return pd.DataFrame(scored), pd.DataFrame(news)
+
+
+def _prices_for(tickers) -> pd.DataFrame:
+    rng = np.random.default_rng(6)
+    rows = []
+    for ticker in tickers:
+        prices = 100.0 * np.exp(np.cumsum(rng.normal(scale=0.01, size=30)))
+        for date, price in zip(
+            pd.date_range("2024-01-02", periods=30, freq="B"), prices, strict=False
+        ):
+            rows.append({"ticker": ticker, "session_date": date, "adj_close": float(price)})
+    return pd.DataFrame(rows)
+
+
+def _store_with_providers(tmp_path, news: pd.DataFrame, scored: pd.DataFrame) -> None:
+    store = ParquetStore(root=tmp_path)
+    store.write("prices", _prices_for(sorted(set(scored["ticker"]))), overwrite=True)
+    store.write("news_sentiment", scored, overwrite=True)
+    store.write("news", news, overwrite=True)
+    from finsent.nlp.aggregate import aggregate_daily
+
+    store.write("daily_sentiment", aggregate_daily(scored), overwrite=True)
+
+
+def test_run_analysis_repeats_the_joint_result_for_each_news_provider(monkeypatch, tmp_path):
+    scored, news = _news_with_providers()
+    _store_with_providers(tmp_path, news, scored)
+    monkeypatch.setattr(analyze, "load_settings", lambda: _settings(tmp_path))
+
+    analyze.run_analysis()
+
+    lead_lag = ParquetStore(root=tmp_path).read("lead_lag")
+    joint = lead_lag[lead_lag["ticker"] == "ALL"]
+    assert set(joint["source"]) == {"news", "news:currents", "news:finnhub"}
+    # The per-provider rows come from fewer articles, so the all-articles row is a different one.
+    assert not lead_lag.duplicated(["ticker", "source", "method", "lag"]).any()
+    assert joint[joint["source"] != "news"]["n_obs"].between(5, 30).all()
+
+
+def test_run_analysis_skips_the_provider_split_with_one_provider(monkeypatch, tmp_path):
+    scored, news = _news_with_providers()
+    news["provider"] = None  # stored before the column existed: all Currents
+    _store_with_providers(tmp_path, news, scored)
+    monkeypatch.setattr(analyze, "load_settings", lambda: _settings(tmp_path))
+
+    analyze.run_analysis()
+
+    lead_lag = ParquetStore(root=tmp_path).read("lead_lag")
+    assert set(lead_lag["source"]) == {"news"}
