@@ -5,6 +5,8 @@ collects news and prices for 15 large US companies every trading day, scores eac
 article with [FinBERT](https://huggingface.co/ProsusAI/finbert), and tests whether
 sentiment lines up with, or comes before, returns.
 
+**[Live dashboard](https://financial-sentiment-lab.streamlit.app/)**
+
 A GitHub Actions job runs on weekdays after the NYSE close, adds the new data to
 this repository, and a [Streamlit dashboard](streamlit_app.py) reads it.
 
